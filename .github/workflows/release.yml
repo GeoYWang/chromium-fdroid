@@ -85,16 +85,19 @@ jobs:
         run: |
           v="$INPUT_VERSION"
           if [ -z "$v" ]; then
-            # The newest version, not the newest release: Google sometimes
-            # ships an update of an older milestone after a newer one (159.0.8154.81
-            # came out after 160.0.8195.35).
-            v=$(curl -fsSL --retry 5 "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Android&num=20" | jq -r '.[].version' | sort -V | tail -1)
-            # Never go back below a version that is tagged already.
+            # Google also labels early stable (a fraction of a percent of users)
+            # as Stable. Move to a new milestone only once most users are on it;
+            # until then stay on the tagged milestone and take its updates.
+            curl -fsSL --retry 5 -o releases.json "https://versionhistory.googleapis.com/v1/chrome/platforms/android/channels/stable/versions/all/releases?order_by=starttime%20desc&page_size=200"
+            main=$(jq -r '[.releases[] | select(.serving.endTime == null)] | max_by([.fraction // 0, (.version | split(".") | map(tonumber))]) | .version' releases.json)
             last=$(git ls-remote --tags --refs origin 'refs/tags/v*' | grep -oP 'refs/tags/v\K[0-9.]+$' | sort -V | tail -1 || true)
-            if [ -n "$last" ] && [ "$(printf '%s\n%s\n' "$last" "$v" | sort -V | tail -1)" != "$v" ]; then
-              echo "Android Stable $v is older than the tagged v$last"
-              v=$last
+            echo "Most Android users: $main, last tag: ${last:-none}"
+            v=$main
+            if [ -n "$last" ] && [ "${last%%.*}" -gt "${main%%.*}" ]; then
+              v=$(jq -r '.releases[].version' releases.json | grep "^${last%%.*}\." | sort -V | tail -1 || true)
             fi
+            # Never go back below a version that is tagged already.
+            v=$(printf '%s\n' "$last" "$v" | sort -V | tail -1)
           fi
           [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version: '$v'"; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
